@@ -457,3 +457,13 @@ tools:
             fi
             ;;
         esac
+  - name: wsl_home
+    if:
+      env:
+        WSL_DISTRO_NAME: Ubuntu
+    rc:
+      - |
+        if [ -z "${WSL_INIT_DONE:-}" ]; then
+          export WSL_INIT_DONE=1
+          cd ~
+        fi
