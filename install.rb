@@ -50,6 +50,9 @@ plan do
   link '~/.gemrc', from: 'gemrc'
   link '~/.default-gems', from: 'default-gems'
 
+  # Claude Code
+  link '~/.claude/rules/personal', from: 'claude/rules/personal'
+
 # nvim
 if_exe 'nvim' do
   link '~/.config/nvim', from: 'nvim'
