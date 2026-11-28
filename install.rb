@@ -50,12 +50,10 @@ plan do
   link '~/.gemrc', from: 'gemrc'
   link '~/.default-gems', from: 'default-gems'
 
-#  # vim
-#  if_exe 'nvim' do
-#    dir '~/.vim'
-#    link '~/.local/share/nvim/site', from: '~/.vim'
-#    link '~/.config/nvim/init.vim', from: '~/.vimrc'
-#  end 
+# nvim
+if_exe 'nvim' do
+  link '~/.config/nvim', from: 'nvim'
+end 
 
 #  if_exe 'vim' do
 #    dir '~/.vim/plug'
