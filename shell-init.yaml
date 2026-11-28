@@ -223,7 +223,7 @@ tools:
   - name: node
     env:
       - |
-        export PATH=./node_modules/.bin:$PATH
+        #export PATH=./node_modules/.bin:$PATH
 
         export PNPM_HOME="$HOME/.pnpm"
         export PATH="$PNPM_HOME:$PNPM_HOME/bin:$PATH"
