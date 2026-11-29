@@ -17,6 +17,9 @@ fi
 
 # Use the repo's mise config directly (~/.tsi, which normally sets this, doesn't exist yet).
 export MISE_GLOBAL_CONFIG_FILE="$PWD/mise/config.toml"
+# mise itself lives in ~/.local/bin; put it on PATH so install.rb's shell-init
+# detection (command_exists?('mise')) sees it, not just the shims.
+export PATH="$HOME/.local/bin:$PATH"
 eval "$(~/.local/bin/mise activate bash --shims)"
 
 # gh first: authenticated GitHub requests avoid rate limits while mise downloads tools.
@@ -31,8 +34,8 @@ mise install ruby
 # 2. First pass
 ruby install.rb
 
-# 3. Everything else
-mise install
+# 3. Everything else (--yes answers mise's prompts, e.g. trusting the community tig plugin)
+mise install --yes
 
 # 4. Second pass
 ruby install.rb

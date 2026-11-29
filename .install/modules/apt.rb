@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'shellwords'
+
 require_relative './_common'
 
 class AptfileDSL < BasicObject
@@ -84,16 +86,16 @@ module AptModule
 
       return if apt_plan.empty?
 
-      sh('sudo apt-get update')
-      apt_plan.each do |component, *args|
-        case component
-        when :deb
-          package, = args
-          sh("sudo apt-get install -y #{package.inspect}")
-        else
-          raise ArgumentError, "unhandled component: #{component.inspect}"
-        end
+      packages = apt_plan.map do |component, *args|
+        raise ArgumentError, "unhandled component: #{component.inspect}" unless component == :deb
+
+        args.first
       end
+
+      # One apt-get call for everything: apt resolves the whole set at once,
+      # which is much faster than installing package by package.
+      sh('sudo apt-get update')
+      sh("sudo apt-get install -y #{packages.shelljoin}")
     end
   end
 
