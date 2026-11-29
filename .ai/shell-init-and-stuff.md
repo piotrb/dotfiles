@@ -5,19 +5,21 @@ date as the system evolves.
 
 ## TL;DR
 
-Shell init is **pre-rendered at build time** instead of detected/assembled at
-every shell start. A single config (`shell-init.yaml`) plus the
-`tool-shell-integrations/` hooks are compiled by `bin/df-compile` into four flat
-scripts under `~/.tsi/`, which the shell entry points just source.
+Shell init is **pre-rendered** instead of detected/assembled at every shell
+start. `shell-init.rb` (a Ruby DSL) is rendered by the `shell_init` install
+module into four flat scripts under `~/.tsi/`, which the shell entry points
+just source.
 
 ```
-shell-init.yaml ─┐
-                 ├─►  bin/df-compile  ─►  ~/.tsi/{env,rc}.{sh,zsh}  ─►  sourced by zsh/bash
-tool-shell-integrations/ ─┘            (detection BAKED at gen time)
+shell-init.rb ─► shell_init module ─► ~/.tsi/{env,rc}.{sh,zsh} ─► sourced by zsh/bash
+                 (.install/modules/shell_init.rb; detection and bakes happen here)
 ```
 
-Win: no per-tool `command -v` / `realpath` / subshell forks or directory walks
-at shell startup. Cost: you must re-run `df-compile` when config/tools change.
+Win: no per-tool `command -v` / subshell forks at shell startup. Cost: you must
+re-render when the config or the installed tools change.
+
+Re-render with **`df-compile`** (`bin/df-compile`: `--diff` previews, `--yes`
+skips the prompt), or the `Shell init` plan at the end of `ruby install.rb`.
 
 ## Targets & terminology
 
@@ -38,147 +40,152 @@ single source of truth and `bash_profile` just delegates to it.
 # bashrc          ->  . ~/.tsi/env.sh ; . ~/.tsi/rc.sh
 ```
 
+Each entry point only sources a file if it exists (`[ -r … ]`), so a missing
+`~/.tsi` fails **silently**: the shell just comes up without mise, starship,
+`~/bin` on PATH, etc.
+
 Coverage: every interactive shell sources env once + rc once; a `zsh -c` script
-gets env only (correct); bash non-interactive relies on inherited env. The old
-`"both"` pass + `_HOOKED_INTEGRATIONS` dedup are gone — each file is sourced
-exactly once, so there's nothing to dedup.
+gets env only (correct); bash non-interactive relies on inherited env.
 
-## `shell-init.yaml` — the config (source of truth)
+## `shell-init.rb` — the config (source of truth)
 
-Top-level `version`, plus ordered `env` and `rc` lists. **Order is load-bearing**
-(see the PATH dance below). Each list entry is one of:
+A list of **tools** in file order. Each level (env / rc) renders only the tools
+that define it, so env-only and rc-only tools interleave freely. **Order is
+load-bearing** (see the PATH dance below).
 
-### Script block
-```yaml
-- name: dev env                # section header in the output
-  if:                          # optional ITEM filters, ALL must pass (AND)
-    shell: zsh                 #   zsh | bash | both (default; omit)
-    command: starship          #   only if on PATH        (baked at gen time)
-    path: /usr/libexec/x        #   only if path exists     (baked)
-    env:                        #   only if env var matches (baked)
-      TERM_PROGRAM: kiro
-    sh: "test -d ~/foo"         #   only if snippet exits 0 (baked)
-  cmd:                         # ordered list of commands
-    - export FOO=bar
+```ruby
+if command_exists?('starship')            # compile-time: plain Ruby
+  tool 'starship' do
+    rc eval_command("starship init #{shell}")
+  end
+end
+
+tool 'mise' do
+  env do                                  # block form: several entries, in order
+    add export('MISE_GLOBAL_CONFIG_FILE', '${DOTFILES_DIR}/mise/config.toml')
+    add eval_command("mise activate #{shell}")
+  end
+end
+
+tool 'kiro' do                            # shell-time condition: emitted as a shell `if`
+  rc %(. "$(kiro --locate-shell-integration-path #{shell})"), if_env: { TERM_PROGRAM: 'kiro' }
+end
 ```
 
-`cmd` is a list; each element is one of:
+The rule: **compile-time decisions are plain Ruby; anything that must be
+decided when the shell starts is an `add` option and becomes shell code.**
 
-```yaml
-cmd:
-  - export FOO=bar                       # raw snippet (string), all shells
-  - cmd: setopt EXTENDED_GLOB            # raw snippet, optionally shell-scoped
-    shell: zsh
-  - eval: starship init zsh              # wrapped as eval "$(starship init zsh)"
-    shell: zsh
-  - eval: starship init bash
-    shell: bash
-  - eval:                                # render at generation time:
-      cmd: starship init zsh             #   run NOW, embed stdout verbatim
-      render: true                       #   (default false = emit eval wrapper)
+- **Compile-time** (Ruby, evaluated once while planning): `if
+  command_exists?('x')`, `path_exists?('~/…')`, `ENV['WSL_DISTRO_NAME'] ==
+  'Ubuntu'`, `system('…')`. A skipped tool is never declared, so it leaves no
+  trace in the output. Use `ENV[...]` only for per-machine facts: it reads the
+  environment of whoever runs `df-compile`.
+- **`env` / `rc`**: `env do … end` takes `add` calls; `env <snippet>, <opts>` is
+  the same as a block with one `add` and may be repeated. Passing both is an error.
+- **`add <snippet>, …` options** (applied while rendering):
+  - `shell: :zsh | :bash` — only in that shell's files.
+  - `once: 'VAR'` — `if [ -z "${VAR:-}" ]; then export VAR=1; …; fi`, i.e. only
+    the first shell of a session (child shells inherit the exported var).
+  - `if_env: { VAR: 'val' }` — `if [ "$VAR" = "val" ]; then …; fi`, for
+    per-terminal facts like `TERM_PROGRAM`. Wraps outside `once`.
+- **Snippets**:
+  - `'raw shell'` — copied in as-is. Heredocs as `<<~'SH'` (single-quoted, so
+    Ruby leaves `$VAR` and `#{}` alone); nvim highlights `SH` heredocs as bash
+    once the Ruby treesitter parser is installed. `<<~ZSH` does *not* highlight.
+  - `eval_command('cmd')` — `eval "$(cmd)"` at shell start.
+  - `eval_command('cmd').bake_in` — runs the command **while planning** and
+    embeds its output after a `# rendered: cmd` line (no fork per shell start).
+    A non-zero exit stops the plan.
+  - `export('NAME', 'value')`, `prepend_path('a', 'b')`, `append_path('a', 'b')`
+    — double-quoted (so `$VARS` expand), `"` escaped, and a leading `~/` becomes
+    `$HOME/` (tilde doesn't expand inside double quotes).
+  - `shell_alias('name', 'cmd')` — `alias name='cmd'`, single-quoted so `$vars`
+    and `~` expand when the alias is used, not when the file is sourced.
+- **`shell`** is a placeholder: interpolate it (`"starship init #{shell}"`) and
+  each output file gets `zsh` / `bash` in its place. It can't be compared
+  (`shell == :zsh` raises); use the `shell:` option instead.
+- Errors (duplicate tool names, `add` outside `env`/`rc`, nested tools, …) stop
+  the plan with a `shell-init:` message naming the tool.
+
+The comment block at the top of `shell-init.rb` is the short reference.
+
+## Output format
+
+Each file: a generated header (`# AUTO-GENERATED … DO NOT EDIT`, no timestamp),
+then a preamble with `DOTFILES_DIR="…"` / `current_shell="…"` only if the body
+references them, then one section per tool:
+
+```
+# ============================================================================
+# git
+# ============================================================================
+# @tool body:187c57843b0c config:187c57843b0c
+alias gco='git checkout'
 ```
 
-- Each element is a raw string, `{cmd, shell?}`, or `{eval, shell?}`.
-- `eval` value is a string, or `{cmd, render}`; `render: true` executes the
-  command at generation time and bakes its stdout in (no runtime fork; non-zero
-  exit aborts the build).
-- An element whose `shell` doesn't match the target is skipped; if nothing in
-  `cmd` matches, the whole item is omitted (no empty section).
-- Two levels of shell scoping: item-level `if: shell:` (whole item) and
-  element-level `shell:` (per command, for per-shell `eval`s like starship).
+`@tool` hashes: `body` is the section as written; `config` is the section with
+baked output left out (they're equal for tools without bakes). The plan uses
+them to label changes, below. Runs of 3+ blank lines collapse to 2.
 
-### `tools` section (preferred for tool integrations)
+## The plan (what `df-compile` / `install.rb` show)
 
-A top-level `tools:` array mirrors the old `tool-shell-integrations/` folder —
-each tool keeps its `env`/`rc` together with one shared `if`:
+Bakes run and all four files are rendered while planning; a file is written
+only if its full text differs. The summary is grouped **by tool**, by parsing
+the section headers of the current and new files:
 
-```yaml
-tools:
-  - name: atuin
-    if:
-      command: atuin          # gates the whole tool (both env and rc)
-    env:                       # a cmd-list (same element schema as `cmd`)
-      - export PATH="$HOME/.atuin/bin:$PATH"
-    rc:
-      - eval: atuin init zsh --disable-ai
-        shell: zsh
-      - eval: atuin init bash --disable-ai
-        shell: bash
+```
+ShellInit: ~/.tsi  (from shell-init.rb)
+             ~ (header)   env, rc  (sh, zsh)
+                 - old header line
+                 + new header line
+             ~ node       env  (sh, zsh)
+                 - export PATH="$PNPM_HOME:$PATH"
+                 + export PATH="$PNPM_HOME:$PNPM_HOME/bin:$PATH"
+             ~ direnv     rc  (sh, zsh)  [baked output changed]
+             + wsl_home   rc  (sh, zsh)
 ```
 
-The array order drives render order for **both** levels (each level filters to
-tools that define that section, so env-only and rc-only tools can interleave).
-`env`/`rc` entries omit `name`/`if` (inherited from the tool).
+- `+` / `-` / `~`: tool section added / removed / changed; places are levels
+  plus shells. A tool that changed differently per file gets sub-headings.
+- `[baked output changed]`: body changed, `config` hash didn't.
+- `[edited by hand, will be overwritten]`: the current file's section no
+  longer matches its own `body` hash.
+- `(metadata)`: only `@tool` lines changed. `+ new files`: first run.
+- A current file with no recognisable sections and no generated header shows
+  `! <file>: changed (no tool sections found …)`.
+- Skipped tools (false compile-time condition) can't be listed, by design: a
+  tool appears as `+ name` once its condition becomes true.
 
-### Anchors
-```yaml
-- anchor: tools                 # expands the `tools` array's env/rc sections
-- anchor: tool-integrations     # expands the legacy folder hooks (below)
-```
+## Baked detection: run from a complete environment
 
-Baked conditions caveat: detection runs when `df-compile` runs. Tools that only
-appear after another activates (mise-managed atuin/direnv) are included only if
-present in the compiling shell — run `df-compile` from a fully-initialized shell.
-
-## `tool-shell-integrations/` — the per-tool hooks
-
-Rendered in place of `anchor: tool-integrations`. Each `<tool>/` dir has:
-
-- **Detection** (first match wins): `detect.command` (binary, `command -v`),
-  `detect.path` (path exists, `~` expanded), `detect.env` (`VAR=value`),
-  `detect.sh` (snippet, exit 0), or none = always enabled.
-- **Hooks**: `hook.{env,rc}.sh` (shared) and `hook.{env,rc}.{zsh,bash}`
-  (shell-specific). Inside hooks, `current_shell` and
-  `TOOL_SHELL_INTEGRATIONS_DIR` are available (emitted into the preamble only
-  when referenced).
-
-Dirs are processed in locale-collation order (numeric prefixes like `00_`, `1_`,
-`2_` force ordering). The old `helpers.sh` runtime loader is **deleted** —
-`df-compile` reimplements detection in Python.
-
-## `bin/df-compile`
-
-- Lives at `src/python/df-compile.py`, invoked via the generated `bin/df-compile`
-  stub, which runs it under the repo's direnv venv python (so `import yaml`
-  works — `pyyaml` is in `src/python/requirements.txt`).
-- Flags: `--diff` (show changes vs current `~/.tsi`, write nothing),
-  `--dry-run` (report only), `--verbose` (per-tool/item detection log),
-  `--output-dir`, `--dotfiles-dir`.
-- Generated files carry a `# AUTO-GENERATED … DO NOT EDIT` header (no timestamp,
-  so `--diff` only shows real changes).
-
-Regenerate with: `bin/df-compile`. Preview with: `bin/df-compile --diff`.
-
-## bin/ launcher stubs
-
-`src/make_stubs.rb` indexes `src/{ruby,node,python}`, writes a `bin/<name>`
-launcher for each command, links it into `~/bin`, and manages a generated-stub
-block in `bin/.gitignore` (stubs bake absolute per-machine paths → never
-committed). It reads `$VIRTUAL_ENV` for the python interpreter and aborts if
-direnv isn't active.
+Conditions and bakes see the environment of the process running the plan.
+Tools that only appear after another activates (mise-managed atuin, direnv
+from apt, …) are included only if present then. That's why
+`bootstrap-linux.sh` runs `install.rb` twice: once with just Ruby, then again
+after the full `mise install`. Normally, run `df-compile` from a fully
+initialised shell.
 
 ## The macOS PATH backup/restore dance
 
 macOS `/etc/zprofile` runs `path_helper` *between* `zshenv` and `zshrc`,
-clobbering PATH. So in `shell-init.yaml`:
+clobbering PATH. So in `shell-init.rb`:
 
-- **env** ends with `export BACKUP_PATH=$PATH` (after the tool-integrations
-  anchor, to capture the post-tool PATH).
-- **rc** starts with `export PATH=$BACKUP_PATH; unset BACKUP_PATH` (restore
-  first). On non-login shells this is a harmless round-trip.
+- The **last** tool is `backup PATH` (env only): `export BACKUP_PATH=$PATH`,
+  after every other env section, capturing the post-tool PATH.
+- An early tool, `restore PATH` (rc only), restores it first thing in rc:
+  `export PATH=$BACKUP_PATH; unset BACKUP_PATH`. On non-login shells this is a
+  harmless round-trip.
 
-This is why ordering in the YAML lists is load-bearing.
-
-## Deferred / TODO
-
-- Wire `df-compile` + venv `pip install` + `src/make_stubs.rb` into the
-  bootstrap/install entry points (they're a bit chaotic; intentionally deferred).
-  Until then, run them manually after changing config/tools.
-- Consider folding more tool integrations into `shell-init.yaml` via `eval` +
-  `render` where baking the output is preferable to a runtime fork.
+This is why ordering in `shell-init.rb` is load-bearing.
 
 ## History (resolved earlier; kept for context)
 
+- **YAML + Python (`shell-init.yaml`, `src/python/df-compile.py`)** was replaced
+  by `shell-init.rb` and the `shell_init` module. The port was verified
+  byte-identical before the helpers (`export`, `prepend_path`, …) were adopted.
+  This removed the venv/PyYAML dependency from shell setup; the old
+  `tool-shell-integrations/` folder and `anchor:` lists went with it (one
+  ordered tool list replaces them).
 - **WSL2 Windows PATH injection**: ~60 `/mnt/c/...` paths made completion crawl
   the 9P FS (10s tab hangs). Fixed via `/etc/wsl.conf` `[interop]
   appendWindowsPath = false`, re-adding only what's needed (e.g. VS Code).
@@ -188,9 +195,5 @@ This is why ordering in the YAML lists is load-bearing.
 - **p10k instant prompt** must stay at the very top of `.zshrc`.
 - **Startup time** fell from ~3400ms → ~300ms across these fixes; pre-rendering
   removes the remaining per-start detection/loop overhead.
-- The previous system assembled hooks at runtime via
-  `profile.{env,rc}.d/*_tool-shell-integrations.sh` + `helpers.sh` with a
-  `"both"` pass and an env/rc dedup array. All of that is replaced by the
-  pre-rendered pipeline above; `profile.{env,rc}.d/` were migrated into
-  `shell-init.yaml` and removed.
-```
+- Before pre-rendering, hooks were assembled at runtime via
+  `profile.{env,rc}.d/*_tool-shell-integrations.sh` + `helpers.sh`.

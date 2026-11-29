@@ -2,6 +2,36 @@
 
 This repository contains personal dotfiles and utilities.
 
+## Install system (`install.rb`)
+
+`install.rb` is a list of **plans**, each a block of DSL calls. Every module
+plans first (compares the desired state with what's on disk), prints what it
+would change, asks for a literal `yes`, then applies. A plan with nothing to do
+says so and is skipped. Plans run in order, so later plans can rely on earlier
+ones (e.g. `System packages` installs direnv and build tools first; `Shell init`
+runs last so it sees every installed tool).
+
+Modules live in `.install/modules/*.rb`, one per DSL command. The main ones:
+
+| Command | What it manages |
+|---|---|
+| `apt 'Aptfile'` / `brew 'Brewfile'` | System packages (their own small DSL files) |
+| `link dst, from:` / `dir` / `clean` | Symlinks into `$HOME`, directories, dead-link cleanup |
+| `git_config hash` | Global git config |
+| `claude_code do … end` | `~/.claude/settings.json`: `env`, `set`/`unset` (dotted keys), `marketplace`/`plugin`/`option` |
+| `binstubs './bin'` | Generated `bin/` launchers for `src/ruby` and `src/node` commands |
+| `shell_init 'shell-init.rb'` | Renders `~/.tsi` (see the shell init doc below) |
+
+Entry points:
+
+- `ruby install.rb`: run everything interactively.
+- `./install` / `./install_with_git`: non-interactive (`NON_INTERACTIVE=1`);
+  `install` also sets `SKIP_GIT=1` to leave git config alone.
+- `bin/df-compile`: just the `Shell init` plan (`--diff` to preview, `--yes`).
+- `bootstrap-linux.sh`: a fresh Linux account (needs only curl and sudo):
+  mise → Ruby only → `install.rb` → full `mise install` → `install.rb` again.
+  The second pass lets `~/.tsi` pick up the tools the full install added.
+
 ## Scripts and Utilities
 
 ### src/node/ - Node.js/TypeScript Scripts
@@ -12,27 +42,25 @@ The `src/node/` directory is set up for TypeScript development with:
 - Full TypeScript toolchain with strict type checking
 - ESLint configured with Airbnb style guide
 - ts-node for direct TypeScript execution
-- Automatic linking to `~/bin/` for global access
 
-See [src/node/CLAUDE.md](src/node/CLAUDE.md) for detailed structure and instructions on adding new scripts.
+See [src/node/CLAUDE.md](src/node/CLAUDE.md) for structure and how to add a script.
 
-### Other Source Directories
+### src/ruby/ - Ruby commands
 
-- `src/python/` - Python scripts and utilities
-- `src/ruby/` - Ruby scripts and utilities
+Each command is `src/ruby/commands/<name>/main.rb` (optionally with its own
+`Gemfile`), run through `src/ruby/init.rb`.
 
-## bin/ launcher stubs (ruby / node / python)
+### bin/ - hand-written scripts and generated launchers
 
-Global commands for the `src/{ruby,node,python}` tools are **generated**, not
-hand-maintained. `src/make_stubs.rb` indexes all three folders, writes a
-launcher into `bin/<name>` for each command, links it into `~/bin`, and manages
-the generated-stub block in `bin/.gitignore` (the stubs bake absolute,
-per-machine paths, so they are never committed).
+Hand-written scripts in `bin/` are committed. Launchers for `src/ruby` and
+`src/node` commands are **generated** by the `Binstubs` plan (they bake absolute
+per-machine paths, so they're never committed): it writes `bin/<name>`, keeps
+them in a managed block of `bin/.gitignore`, and prunes launchers whose source
+is gone. The `Bin links` plan then links everything in `bin/` into `~/bin`.
 
-To add a command: create the source file (`src/ruby/commands/<name>/main.rb`,
-`src/node/src/<name>.ts`, or `src/python/<name>.py`), then run
-`ruby src/make_stubs.rb` with the repo's direnv environment active (it reads
-`$VIRTUAL_ENV` for the python interpreter).
+To add a command: create `src/ruby/commands/<name>/main.rb` or
+`src/node/src/<name>.ts`, then run `ruby install.rb` (the `Binstubs` and
+`Bin links` plans pick it up).
 
 ## Additional Context Files
 @.ai/shell-init-and-stuff.md
