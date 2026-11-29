@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest'
 require 'fileutils'
 require 'open3'
 
@@ -27,6 +28,21 @@ module ShellInit
   ].freeze
   RULE = "# #{'=' * 76}"
   SHELL_TOKEN = '{{shell}}'
+  META = /\A# @tool body:(\h+) config:(\h+)\z/
+
+  # A parsed section: body lines plus the hashes from its `# @tool` line
+  # (nil for files written before the metadata existed).
+  Section = Struct.new(:lines, :body_hash, :config_hash)
+
+  # Collapse 3+ blank lines to 2 and trim blank lines at both ends, as lines.
+  def self.normalize(text)
+    text = text.gsub("\n\n\n\n", "\n\n\n") while text.include?("\n\n\n\n")
+    text.split("\n", -1).drop_while(&:empty?).reverse.drop_while(&:empty?).reverse
+  end
+
+  def self.digest(lines)
+    Digest::SHA256.hexdigest(lines.join("\n"))[0, 12]
+  end
 
   # eval "$(command)" at shell start, or (baked) the command's output embedded.
   EvalCommand = Struct.new(:command, :baked) do
@@ -203,8 +219,10 @@ module ShellInit
         entries = tool.levels[level].select { |entry| entry.shell.nil? || entry.shell == shell }
         next if entries.empty?
 
-        text = entries.map { |entry| render_entry(entry, shell, tool) }.join("\n")
-        body.push('', '', RULE, "# #{tool.name}", RULE, text)
+        lines = ShellInit.normalize(entries.map { |entry| render_entry(entry, shell, tool) }.join("\n"))
+        config = ShellInit.normalize(entries.map { |entry| render_entry(entry, shell, tool, with_bakes: false) }.join("\n"))
+        meta = "# @tool body:#{ShellInit.digest(lines)} config:#{ShellInit.digest(config)}"
+        body.push('', '', RULE, "# #{tool.name}", RULE, meta, *lines)
       end
       body_text = body.join("\n")
 
@@ -232,13 +250,21 @@ module ShellInit
 
     private
 
-    def render_entry(entry, shell, tool)
+    # with_bakes: false renders a baked entry as just its `# rendered:` line, which
+    # gives the config hash: what the section is before any command runs.
+    def render_entry(entry, shell, tool, with_bakes: true)
       text = case entry.snippet
              when String
                for_shell(entry.snippet, shell).sub(/\n+\z/, '')
              when EvalCommand
                command = for_shell(entry.snippet.command, shell)
-               entry.snippet.baked ? "# rendered: #{command}\n#{bake(command, tool)}" : %(eval "$(#{command})")
+               if !entry.snippet.baked
+                 %(eval "$(#{command})")
+               elsif with_bakes
+                 "# rendered: #{command}\n#{bake(command, tool)}"
+               else
+                 "# rendered: #{command}"
+               end
              end
       text = wrap_once(text, entry.once) if entry.once
       text = wrap_if_env(text, entry.if_env) if entry.if_env
@@ -274,9 +300,9 @@ module ShellInit
     end
   end
 
-  # Splits a rendered file into its preamble and { tool name => body } by the
-  # section headers, to describe changes per tool. Only used for the summary;
-  # whether a file is written is decided by comparing the full text.
+  # Splits a rendered file into its preamble lines and { tool name => Section }
+  # by the section headers, to describe changes per tool. Only used for the
+  # summary; whether a file is written is decided by comparing the full text.
   def self.sections(text)
     lines = text.split("\n", -1)
     preamble = []
@@ -286,15 +312,19 @@ module ShellInit
     while index < lines.length
       if lines[index] == RULE && lines[index + 2] == RULE && lines[index + 1]&.start_with?('# ')
         current = lines[index + 1][2..]
-        sections[current] = []
+        sections[current] = Section.new([], nil, nil)
         index += 3
+        if (match = META.match(lines[index].to_s))
+          sections[current].body_hash, sections[current].config_hash = match.captures
+          index += 1
+        end
         next
       end
-      (current ? sections[current] : preamble) << lines[index]
+      (current ? sections[current].lines : preamble) << lines[index]
       index += 1
     end
-    trim = ->(body) { body.drop_while(&:empty?).reverse.drop_while(&:empty?).reverse }
-    [trim.call(preamble), sections.transform_values(&trim)]
+    sections.each_value { |section| section.lines = normalize(section.lines.join("\n")) }
+    [normalize(preamble.join("\n")), sections]
   end
 
   # Minimal LCS line diff: returns ["+ line", "- line", ...] for changed lines only.
@@ -325,21 +355,27 @@ module ShellInit
   # Human summary of all changed files, grouped by tool:
   #
   #   ~ (header)   env, rc  (sh, zsh)
+  #       - old header line
+  #       + new header line
   #   ~ node       env  (sh, zsh)
   #       - old line
   #       + new line
+  #   ~ direnv     rc  (sh, zsh)  [baked output changed]
   #   + wsl_home   rc  (sh, zsh)
   #
   # A tool that changed differently in different files gets one sub-heading
   # per distinct change. `changes` is [[filename, dest, current, content], ...].
+  SPECIAL_FIRST = ['(header)', '(metadata)'].freeze
+  SPECIAL_LAST = ['(order changed)'].freeze
+
   def self.describe_changes(changes)
     lines = []
     new_files = []
-    by_tool = Hash.new { |hash, key| hash[key] = [] } # name => [[mark, diff, filename]]
+    by_tool = Hash.new { |hash, key| hash[key] = [] } # name => [[mark, diff, tag, filename]]
     order = []
-    note = lambda do |name, mark, diff, filename|
+    note = lambda do |name, mark, diff, filename, tag = nil|
       order << name unless order.include?(name)
-      by_tool[name] << [mark, diff, filename]
+      by_tool[name] << [mark, diff, tag, filename]
     end
 
     changes.each do |filename, _dest, current, content|
@@ -355,14 +391,19 @@ module ShellInit
         next
       end
 
-      note.call('(header)', '~', [], filename) if new_preamble != old_preamble
-      new_sections.each do |name, body|
-        if !old_sections.key?(name)
+      note.call('(header)', '~', line_diff(old_preamble, new_preamble), filename) if new_preamble != old_preamble
+      metadata_only = false
+      new_sections.each do |name, section|
+        old = old_sections[name]
+        if old.nil?
           note.call(name, '+', [], filename)
-        elsif old_sections[name] != body
-          note.call(name, '~', line_diff(old_sections[name], body), filename)
+        elsif old.lines != section.lines
+          note.call(name, '~', line_diff(old.lines, section.lines), filename, change_tag(old, section))
+        elsif old.body_hash != section.body_hash || old.config_hash != section.config_hash
+          metadata_only = true
         end
       end
+      note.call('(metadata)', '~', [], filename) if metadata_only
       (old_sections.keys - new_sections.keys).each { |name| note.call(name, '-', [], filename) }
       common = new_sections.keys & old_sections.keys
       note.call('(order changed)', '~', [], filename) if common != (old_sections.keys & new_sections.keys)
@@ -373,24 +414,37 @@ module ShellInit
       lines << "+ new files    #{places(new_files.map(&:first))}  (#{tools} tools)"
     end
 
+    order = (SPECIAL_FIRST & order) + (order - SPECIAL_FIRST - SPECIAL_LAST) + (SPECIAL_LAST & order)
     width = order.map(&:length).max.to_i
     order.each do |name|
-      groups = by_tool[name].group_by { |mark, diff, _| [mark, diff] }
+      groups = by_tool[name].group_by { |mark, diff, tag, _| [mark, diff, tag] }
       marks = groups.keys.map(&:first).uniq
       mark = marks.length == 1 ? marks.first : '~'
       if groups.length == 1
-        (_, diff), entries = groups.first
-        lines << "#{mark} #{name.ljust(width)}   #{places(entries.map(&:last))}"
+        (_, diff, tag), entries = groups.first
+        lines << "#{mark} #{name.ljust(width)}   #{places(entries.map(&:last))}#{"  [#{tag}]" if tag}"
         diff.each { |line| lines << "    #{line}" }
       else
         lines << "#{mark} #{name}"
-        groups.each do |(group_mark, diff), entries|
-          lines << "    #{group_mark} #{places(entries.map(&:last))}"
+        groups.each do |(group_mark, diff, tag), entries|
+          lines << "    #{group_mark} #{places(entries.map(&:last))}#{"  [#{tag}]" if tag}"
           diff.each { |line| lines << "      #{line}" }
         end
       end
     end
     lines
+  end
+
+  # Why a section's body changed, when the metadata can tell: the current file
+  # was edited by hand (its body no longer matches its own hash), or only the
+  # baked output changed (same config hash as before).
+  def self.change_tag(old, new)
+    return nil unless old.body_hash
+
+    return 'edited by hand, will be overwritten' if digest(old.lines) != old.body_hash
+    return 'baked output changed' if old.config_hash == new.config_hash
+
+    nil
   end
 
   # ["env.sh", "env.zsh", "rc.zsh"] -> "env (sh, zsh), rc (zsh)"; when every
