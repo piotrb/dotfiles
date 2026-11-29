@@ -1,0 +1,31 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Renders shell-init.rb into ~/.tsi: the same "Shell init" plan install.rb runs
+# last, without the rest of the install.
+#
+#   df-compile          show the plan, ask, then write
+#   df-compile --yes    write without asking
+#   df-compile --diff   show the plan only; exit 1 if anything would change
+
+require_relative '../.install/shared'
+
+args = ARGV.dup
+diff_only = args.delete('--diff')
+ENV['NON_INTERACTIVE'] = '1' if args.delete('--yes')
+abort "usage: df-compile [--diff | --yes]  (unknown: #{args.join(' ')})" unless args.empty?
+
+Dir.chdir(File.expand_path('..', __dir__))
+
+if diff_only
+  maker = PlanMaker.new
+  maker.exec { shell_init 'shell-init.rb' }
+  if maker.empty?
+    puts 'No changes: ~/.tsi matches shell-init.rb'
+    exit 0
+  end
+  maker.print('Shell init')
+  exit 1
+end
+
+plan('Shell init') { shell_init 'shell-init.rb' }
