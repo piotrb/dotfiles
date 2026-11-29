@@ -133,8 +133,10 @@ module ShellInit
       export('PATH', "$PATH:#{dirs.join(':')}")
     end
 
+    # Single-quoted, so $vars and ~ expand when the alias is used, not when
+    # the file is sourced. Embedded ' becomes '\''.
     def shell_alias(name, command)
-      %(alias #{name}="#{shell_value(command)}")
+      %(alias #{name}='#{command.to_s.gsub("'", %q('\\\\''))}')
     end
 
     # ---- compile-time checks -------------------------------------------------

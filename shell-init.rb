@@ -25,6 +25,12 @@
 #   snippets:  'raw shell'                     copied in as-is
 #              eval_command('cmd')             eval "$(cmd)" at shell start
 #              eval_command('cmd').bake_in     run while planning, embed the output
+#              export('NAME', 'value')         export NAME="value"
+#              prepend_path('a', 'b')          export PATH="a:b:$PATH"  (order kept)
+#              append_path('a', 'b')           export PATH="$PATH:a:b"
+#              shell_alias('name', 'cmd')      alias name='cmd'
+#   export/path values are double-quoted ($VARS expand; a leading ~/ becomes $HOME/);
+#   shell_alias is single-quoted (expands when the alias is used).
 
 if command_exists?('/usr/libexec/path_helper')
   tool 'apple path_helper' do
@@ -33,7 +39,7 @@ if command_exists?('/usr/libexec/path_helper')
 end
 
 tool '~/.local/bin on PATH' do
-  env 'export PATH=~/.local/bin:$PATH'
+  env prepend_path('~/.local/bin')
 end
 
 tool 'restore PATH (macOS path_helper workaround)' do
@@ -48,20 +54,15 @@ end
 
 tool 'dev' do
   env do
-    add <<~'SH'
-      export LC_CTYPE=en_US.UTF-8
-      export LC_ALL=en_US.UTF-8
-
-      export PATH="$HOME/bin:$PATH:/usr/local/bin:/usr/local/sbin"
-
-      ulimit -n 2048
-
-      export XDG_CONFIG_HOME=$HOME/.config
-
-      export OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES
-    SH
+    add export('LC_CTYPE', 'en_US.UTF-8')
+    add export('LC_ALL', 'en_US.UTF-8')
+    add prepend_path('$HOME/bin')
+    add append_path('/usr/local/bin', '/usr/local/sbin')
+    add 'ulimit -n 2048'
+    add export('XDG_CONFIG_HOME', '$HOME/.config')
+    add export('OBJC_DISABLE_INITIALIZE_FORK_SAFETY', 'YES')
   end
-  rc 'alias fixtty="stty sane"'
+  rc shell_alias('fixtty', 'stty sane')
 end
 
 # Baked so we don't fork brew at every shell start. Must come before mise.
@@ -74,9 +75,9 @@ end
 if command_exists?('mise')
   tool 'mise' do
     env do
-      add 'export MISE_GLOBAL_CONFIG_FILE=${DOTFILES_DIR}/mise/config.toml'
+      add export('MISE_GLOBAL_CONFIG_FILE', '${DOTFILES_DIR}/mise/config.toml')
       add eval_command("mise activate #{shell}")
-      add 'export HOMEBREW_GH_PATH=`which gh`'
+      add export('HOMEBREW_GH_PATH', '$(which gh)')
     end
   end
 end
@@ -89,13 +90,13 @@ end
 
 if command_exists?('atuin')
   tool 'atuin' do
-    env 'export PATH="$HOME/.atuin/bin:$PATH"'
+    env prepend_path('$HOME/.atuin/bin')
     rc eval_command("atuin init #{shell} --disable-ai")
   end
 end
 
 tool 'aws' do
-  rc 'export AWS_PAGER=""'
+  rc export('AWS_PAGER', '')
 end
 
 if command_exists?('direnv')
@@ -120,18 +121,13 @@ if command_exists?('direnv')
 end
 
 tool 'docker' do
-  rc 'alias dc="docker-compose"'
+  rc shell_alias('dc', 'docker-compose')
 end
 
 tool 'git' do
-  rc do
-    add <<~'SH'
-      alias gco='git checkout'
-      alias gcp='git cherry-pick'
-
-      alias tigs='tig status'
-    SH
-  end
+  rc shell_alias('gco', 'git checkout')
+  rc shell_alias('gcp', 'git cherry-pick')
+  rc shell_alias('tigs', 'tig status')
 end
 
 if command_exists?('task')
@@ -142,27 +138,20 @@ end
 
 tool 'golang' do
   env do
-    add <<~'SH'
-      export GOPATH=$HOME/.go
-      export PATH=$PATH:$GOPATH/bin
-    SH
+    add export('GOPATH', '$HOME/.go')
+    add append_path('$GOPATH/bin')
   end
 end
 
 if command_exists?('granted')
   tool 'granted' do
-    rc do
-      add <<~'SH'
-        alias assume=". assume"
-
-        alias aws_sso_login="granted sso login --sso-start-url https://janeapp.awsapps.com/start --sso-region us-east-1"
-      SH
-    end
+    rc shell_alias('assume', '. assume')
+    rc shell_alias('aws_sso_login', 'granted sso login --sso-start-url https://janeapp.awsapps.com/start --sso-region us-east-1')
   end
 end
 
 tool 'janeseal' do
-  rc 'export PATH=$PATH:~/Work/janeseal/bin'
+  rc append_path('~/Work/janeseal/bin')
 end
 
 # Checked at shell start: TERM_PROGRAM differs per terminal, not per machine.
@@ -172,41 +161,38 @@ end
 
 if command_exists?('kubectl-krew')
   tool 'kubectl-krew' do
-    rc 'export PATH="${PATH}:${HOME}/.krew/bin"'
+    rc append_path('${HOME}/.krew/bin')
   end
 end
 
 tool 'node' do
   env do
-    add <<~'SH'
-      #export PATH=./node_modules/.bin:$PATH
-
-      export PNPM_HOME="$HOME/.pnpm"
-      export PATH="$PNPM_HOME:$PNPM_HOME/bin:$PATH"
-    SH
+    # add prepend_path('./node_modules/.bin')
+    add export('PNPM_HOME', '$HOME/.pnpm')
+    add prepend_path('$PNPM_HOME', '$PNPM_HOME/bin')
   end
 end
 
 if path_exists?('~/.local/share/pi-node/current/bin/pi')
   tool 'pi' do
-    env 'alias pi="${HOME}/.local/share/pi-node/current/bin/pi"'
+    env shell_alias('pi', '${HOME}/.local/share/pi-node/current/bin/pi')
   end
 end
 
 tool 'python' do
-  rc 'export PATH=~/.python/bin:$PATH'
+  rc prepend_path('~/.python/bin')
 end
 
 tool 'k8s' do
-  rc "alias kubectx='kubectl ctx'"
+  rc shell_alias('kubectx', 'kubectl ctx')
 end
 
 tool 'ruby' do
-  env 'export RBENV_ROOT=~/.rbenv'
+  env export('RBENV_ROOT', '~/.rbenv')
 end
 
 tool 'rust' do
-  rc 'export PATH="$HOME/.cargo/bin:$PATH"'
+  rc prepend_path('$HOME/.cargo/bin')
 end
 
 tool 'spacelift' do
@@ -257,7 +243,7 @@ end
 
 if command_exists?('docker')
   tool 'dive' do
-    rc 'alias dive="docker run -ti --rm  -v /var/run/docker.sock:/var/run/docker.sock docker.io/wagoodman/dive"'
+    rc shell_alias('dive', 'docker run -ti --rm  -v /var/run/docker.sock:/var/run/docker.sock docker.io/wagoodman/dive')
   end
 end
 
@@ -427,9 +413,10 @@ tool 'ssh' do
   end
 end
 
-# Checked at shell start for now (matches shell-init.yaml); could be ENV[...] in Ruby.
-tool 'wsl_home' do
-  rc 'cd ~', once: 'WSL_INIT_DONE', if_env: { WSL_DISTRO_NAME: 'Ubuntu' }
+if ENV['WSL_DISTRO_NAME'] == 'Ubuntu'
+  tool 'wsl_home' do
+    rc 'cd ~', once: 'WSL_INIT_DONE'
+  end
 end
 
 tool 'backup PATH (macOS path_helper workaround)' do
