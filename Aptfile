@@ -6,3 +6,11 @@ deb 'zsh'
 deb 'tig'
 deb 'tmux'
 deb 'unzip'
+
+# Build tools: the mise tig plugin (vfox-tig) compiles tig from source
+deb 'build-essential'
+deb 'pkg-config'
+deb 'libncurses-dev'
+
+# Installed natively rather than through mise (more reliable that way)
+deb 'direnv'

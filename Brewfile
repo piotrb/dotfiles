@@ -6,6 +6,7 @@ brew 'aws-sso-util'
 
 # Dev Tools
 brew 'mise'
+brew 'direnv' # native rather than through mise
 brew 'devcontainer'
 brew 'dive'
 brew 'the_platinum_searcher'

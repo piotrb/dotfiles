@@ -40,20 +40,10 @@ module BinstubsModule
     SH
   end
 
-  def python_stub_content(name, venv_python)
-    script = File.join(REPO, "src/python/#{name}.py")
-    <<~SH
-      #!/bin/bash
-      #{STUB_MARKER}
-      exec #{venv_python.inspect} #{script.inspect} "$@"
-    SH
-  end
-
-  def stub_content(type, name, venv_python: nil)
+  def stub_content(type, name)
     case type
-    when 'ruby'   then ruby_stub_content(name)
-    when 'node'   then node_stub_content(name)
-    when 'python' then python_stub_content(name, venv_python)
+    when 'ruby' then ruby_stub_content(name)
+    when 'node' then node_stub_content(name)
     else raise ArgumentError, "unknown stub type: #{type}"
     end
   end
@@ -107,9 +97,6 @@ module BinstubsModule
     dest_dir = File.expand_path(dest_dir, Dir.pwd)
     gitignore_path = File.join(dest_dir, '.gitignore')
 
-    venv = ENV['VIRTUAL_ENV']
-    venv_python = venv && !venv.empty? ? File.join(venv, 'bin', 'python') : nil
-
     known_exes = []
     current_gitignore = gitignore_managed_entries(gitignore_path)
 
@@ -139,23 +126,6 @@ module BinstubsModule
         expected = node_stub_content(name)
         unless File.exist?(stub_path) && File.read(stub_path) == expected
           plan << action(:write_stub, 'node', name, dest_dir: dest_dir)
-        end
-
-        plan << action(:gitignore_add, gitignore_path, exe) unless current_gitignore.include?(exe)
-      end
-
-      # Python
-      Dir[File.join(REPO, 'src/python/*.py')].sort.each do |source|
-        name = File.basename(source, '.py')
-        exe = exe_name(name)
-        known_exes << exe
-
-        raise 'VIRTUAL_ENV is not set — run with the repo direnv active' unless venv_python
-
-        stub_path = File.join(dest_dir, exe)
-        expected = python_stub_content(name, venv_python)
-        unless File.exist?(stub_path) && File.read(stub_path) == expected
-          plan << action(:write_stub, 'python', name, dest_dir: dest_dir, venv_python: venv_python)
         end
 
         plan << action(:gitignore_add, gitignore_path, exe) unless current_gitignore.include?(exe)
@@ -201,8 +171,8 @@ module BinstubsModule
       end
     end
 
-    def write_stub(type, name, dest_dir:, venv_python: nil)
-      content = stub_content(type, name, venv_python: venv_python)
+    def write_stub(type, name, dest_dir:)
+      content = stub_content(type, name)
       exe = exe_name(name)
       path = File.join(dest_dir, exe)
       puts "  write [#{type}]: #{path}"
