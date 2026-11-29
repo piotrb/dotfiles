@@ -50,9 +50,6 @@ plan do
   link '~/.gemrc', from: 'gemrc'
   link '~/.default-gems', from: 'default-gems'
 
-  # Claude Code
-  link '~/.claude/rules/personal', from: 'claude/rules/personal'
-
 # nvim
 if_exe 'nvim' do
   link '~/.config/nvim', from: 'nvim'
@@ -135,6 +132,67 @@ end
   #   go_get 'github.com/piotrb/git-prune-merged'
   #   go_get 'github.com/piotrb/spring_wrapper'
   # end
+end
+
+plan 'Claude Code' do
+  link '~/.claude/rules/personal', from: 'claude/rules/personal'
+
+  claude_code do
+    env 'ENABLE_LSP_TOOL', '1'
+    env 'CLAUDE_CODE_ENABLE_TODO_TOOLS', '1'
+    env 'CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR', '1'
+
+    set 'permissions.defaultMode', 'auto'
+
+    set 'worktree.baseRef', 'head'
+    set 'worktree.bgIsolation', 'none'
+
+    set 'enableWorkflows', false
+    set 'workflowKeywordTriggerEnabled', false
+    set 'feedbackDrafts', 'off'
+
+    set 'tui', 'fullscreen'
+    set 'autoMemoryEnabled', false
+    set 'showThinkingSummaries', true
+    set 'theme', 'dark'
+    set 'editorMode', 'normal'
+    set 'inputNeededNotifEnabled', true
+    set 'agentPushNotifEnabled', true
+    set 'useAutoModeDuringPlan', true
+
+    marketplace 'piotr-personal', directory: '~/Work/personal-claude-plugins', auto_update: true do
+      plugin 'be-like-piotr'
+      plugin 'git-helpers'
+      plugin 'knowledge-management'
+      plugin 'missionkit'
+      plugin 'session-report'
+      plugin 'spawn-peer-agent'
+      plugin 'worktrees' do
+        option 'debug', true
+      end
+      plugin 'hud' do
+        option 'headerPlacement', 'below'
+        option 'usagePlacement', 'below'
+      end
+      plugin 'format-on-edit' do
+        option 'summarize', true
+      end
+    end
+
+    marketplace 'iso-24495', git: 'https://github.com/GaZmagik/iso-24495.git' do
+      plugin 'iso-24495-plain-language'
+    end
+
+    marketplace 'code-graph-mcp', github: 'sdsrss/code-graph-mcp' do
+      plugin 'code-graph-mcp'
+    end
+
+    marketplace 'ticket-server', directory: '~/Work/ticket-server' do
+      plugin 'ticket-server'
+    end
+
+    plugin 'mattpocock-skills@claude-plugins-official'
+  end
 end
 
 plan 'Binstubs' do
