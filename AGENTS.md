@@ -22,6 +22,22 @@ Modules live in `.install/modules/*.rb`, one per DSL command. The main ones:
 | `binstubs './bin'` | Generated `bin/` launchers for `src/ruby` and `src/node` commands |
 | `shell_init 'shell-init.rb'` | Renders `~/.tsi` (see the shell init doc below) |
 
+Plans are **collected**, not run on the spot: `install.rb` starts with
+`collect_plans` and ends with `run_plans`, which first loads the overlay files
+`~/.dotfiles-overlay/*.rb` (sorted; optional, e.g. a work profile kept
+elsewhere), then runs the plans in order. Overlays use the same DSL:
+
+- `plan 'Label' do … end` with an existing label **reopens** it: the block is
+  appended and runs in the original plan's position. Unlabeled plans can't be
+  reopened. New plans take `before:` / `after:` (a label); `drop_plan 'Label'`
+  removes one.
+- Modules are additive by default. Removing things needs module support:
+  `claude_code` merges all its blocks in a plan into one state, so an overlay
+  can reopen `marketplace 'name'`, override `plugin` options, `drop_plugin`,
+  `drop_marketplace`, and `set`/`unset` keys (see the header of
+  `.install/modules/claude_code.rb`). Merging modules define `evaluate_all`.
+- `bin/df-compile` runs its plan immediately and does not load overlays.
+
 Entry points:
 
 - `ruby install.rb`: run everything interactively.

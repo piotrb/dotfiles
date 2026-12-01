@@ -39,9 +39,17 @@ class ModuleRegistry
   def plan_context(base_class)
     instance = base_class.new
     modules.each do |name, mod|
-      instance.define_singleton_method(name) do |*args, **kargs, &block|
-        r = mod.evaluate(*args, **kargs, &block)
-        @plan += r if r
+      if mod.respond_to?(:evaluate_all)
+        # Merging module: every call in the plan (base + overlays) is collected
+        # and evaluated together once the plan's blocks have all run.
+        instance.define_singleton_method(name) do |*args, **kargs, &block|
+          defer_call(mod, [args, kargs, block])
+        end
+      else
+        instance.define_singleton_method(name) do |*args, **kargs, &block|
+          r = mod.evaluate(*args, **kargs, &block)
+          @plan += r if r
+        end
       end
     end
     instance
@@ -53,6 +61,17 @@ class PlanContext
 
   def initialize
     @plan = []
+    @deferred = {}
+  end
+
+  def defer_call(mod, call)
+    (@deferred[mod] ||= []) << call
+  end
+
+  # Evaluates the calls collected for merging modules, appending their actions.
+  def finish
+    @deferred.each { |mod, calls| @plan += mod.evaluate_all(calls) }
+    @deferred.clear
   end
 end
 
@@ -89,6 +108,7 @@ class PlanMaker
   def exec(&block)
     context = ModuleRegistry.instance.plan_context(PlanContext)
     context.instance_exec(&block)
+    context.finish
     @plan = context.plan
   end
 

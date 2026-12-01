@@ -3,6 +3,10 @@
 
 require_relative '.install/shared'
 
+# Plans are collected, then ~/.dotfiles-overlay/*.rb can reopen/extend them
+# before run_plans (the last line) runs them in order.
+collect_plans
+
 plan "Clean Home" do
   clean '~'
 end
@@ -215,3 +219,5 @@ end
 plan 'Shell init' do
   shell_init 'shell-init.rb'
 end
+
+run_plans

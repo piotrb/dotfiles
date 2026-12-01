@@ -5,7 +5,7 @@ require 'json'
 
 require_relative './_common'
 
-# Manages Claude Code settings from install.rb:
+# Manages Claude Code settings from install.rb (and overlays):
 #
 #   claude_code do
 #     env 'ENABLE_LSP_TOOL', '1'   # ensure settings.json env.ENABLE_LSP_TOOL == "1"
@@ -22,51 +22,106 @@ require_relative './_common'
 #     plugin 'baz@claude-plugins-official'
 #   end
 #
+# Layers: every `claude_code` block in a plan (the base, then overlays from
+# ~/.dotfiles-overlay) is evaluated in order on one shared state, so later ones
+# can add to or override earlier ones:
+#
+#   marketplace 'mine' do          # reopen by name (a source replaces the old one)
+#     plugin 'bar' do              # a block replaces that plugin's options
+#       option 'debug', false
+#     end
+#     drop_plugin 'foo'            # opt out of a plugin an earlier layer declared
+#   end
+#   drop_marketplace 'other'       # ...or a whole marketplace and its plugins
+#   set 'theme', 'light'           # later set/unset of the same key wins
+#
+# Marketplaces with a source are owned exactly: any other entry already in
+# extraKnownMarketplaces is planned for removal (unless none are declared).
+# Likewise, inside a marketplace block, enabledPlugins / pluginConfigs entries
+# for that marketplace that aren't declared as plugins are planned for removal.
+#
 # Only purpose-built commands are public. They all compile down to operations
 # on the internal SettingsFile engine, which plans one write per file.
 class ClaudeCodeDSL < BasicObject
-  attr_reader :entries
+  MARKETPLACE_SOURCES = %i[directory git github].freeze
 
-  def self.read(&block)
+  def self.read(blocks)
     interface = new
-    interface.instance_eval(&block) if block
-    interface.entries
+    blocks.each { |block| interface.__layer(&block) }
+    interface.__finish
   end
 
   def initialize
-    @entries = []
+    @settings = {}             # key path => op (later set/unset of a key replaces it)
+    @marketplaces = {}         # name => extraKnownMarketplaces entry
+    @scoped_marketplaces = {}  # names that had a block: their plugins are owned exactly
+    @plugins = {}              # plugin id => options
+    @dropped_plugins = {}
+    @dropped_marketplaces = {}
+    @marketplace = nil
+    @layer_plugins = {}
+  end
+
+  # Evaluates one claude_code block on top of what earlier ones declared.
+  def __layer(&block)
+    @layer_plugins = {}
+    @marketplace = nil
+    instance_eval(&block)
+  end
+
+  # Turns the merged state into ops for the settings engine.
+  def __finish
+    entries = @settings.values
+    @marketplaces.each { |name, entry| entries << [:set, ['extraKnownMarketplaces', name], entry] }
+    @plugins.each do |id, options|
+      entries << [:set, ['enabledPlugins', id], true]
+      options.each { |key, value| entries << [:set, ['pluginConfigs', id, 'options', key], value] }
+      entries << [:only_keys, ['pluginConfigs', id, 'options'], options.keys]
+    end
+    @dropped_marketplaces.each_key { |name| entries << [:unset, ['extraKnownMarketplaces', name]] }
+    entries << [:only_keys, ['extraKnownMarketplaces'], @marketplaces.keys] unless @marketplaces.empty?
+    (@scoped_marketplaces.keys + @dropped_marketplaces.keys).uniq.each do |name|
+      %w[enabledPlugins pluginConfigs].each do |key|
+        entries << [:prune_suffix, [key], ["@#{name}", @plugins.keys]]
+      end
+    end
+    @dropped_plugins.each_key do |id|
+      entries << [:unset, ['enabledPlugins', id]]
+      entries << [:unset, ['pluginConfigs', id]]
+    end
+    entries
   end
 
   def env(name, value)
-    entries << [:set, ['env', name.to_s], value.to_s]
+    setting [:set, ['env', name.to_s], value.to_s]
   end
 
   def unset_env(name)
-    entries << [:unset, ['env', name.to_s]]
+    setting [:unset, ['env', name.to_s]]
   end
 
   # Generic settings: dotted key path, value is any JSON value (scalar, array or
   # object). Objects are set exactly, replacing whatever was there.
   def set(key, value)
-    entries << [:set, key_path(key), ::JSON.parse(::JSON.generate(value))]
+    setting [:set, key_path(key), ::JSON.parse(::JSON.generate(value))]
   end
 
   def unset(key)
-    entries << [:unset, key_path(key)]
+    setting [:unset, key_path(key)]
   end
-
-  MARKETPLACE_SOURCES = %i[directory git github].freeze
 
   # Declares a marketplace (extraKnownMarketplaces.<name>, set exactly) when a
   # source is given, and scopes `plugin` calls in the block to it. With no
   # source (e.g. the built-in official marketplace) it only scopes plugins.
+  # Calling it again with the same name reopens it: a new source replaces the
+  # old one, and an omitted auto_update keeps the earlier value.
   def marketplace(name, auto_update: nil, **source, &block)
     name = name.to_s
-    unless source.empty?
-      entries << [:set, ['extraKnownMarketplaces', name], marketplace_entry(name, source, auto_update)]
-    end
+    @dropped_marketplaces.delete(name)
+    declare_marketplace(name, source, auto_update)
     return unless block
 
+    @scoped_marketplaces[name] = true
     previous = @marketplace
     @marketplace = name
     instance_eval(&block)
@@ -76,19 +131,52 @@ class ClaudeCodeDSL < BasicObject
 
   # Enables a plugin and owns its options exactly: the `option` lines in the
   # block are the whole of pluginConfigs.<id>.options (none = no options).
+  # Declaring it again in a later layer with a block replaces the options;
+  # without a block they are kept.
   def plugin(name, &block)
     id = plugin_id(name)
-    @plugins ||= []
-    ::Kernel.raise ::ArgumentError, "claude_code: plugin #{id} listed twice" if @plugins.include?(id)
-    @plugins << id
+    ::Kernel.raise ::ArgumentError, "claude_code: plugin #{id} listed twice" if @layer_plugins.key?(id)
 
-    options = ::ClaudeCodePluginDSL.read(id, &block)
-    entries << [:set, ['enabledPlugins', id], true]
-    options.each { |key, value| entries << [:set, ['pluginConfigs', id, 'options', key], value] }
-    entries << [:only_keys, ['pluginConfigs', id, 'options'], options.keys]
+    @layer_plugins[id] = true
+    @dropped_plugins.delete(id)
+    @plugins[id] = ::ClaudeCodePluginDSL.read(id, &block) if block || !@plugins.key?(id)
+  end
+
+  # Removes a plugin an earlier layer declared (and plans its removal from the
+  # settings file). Does nothing if it was never declared.
+  def drop_plugin(name)
+    id = plugin_id(name)
+    @plugins.delete(id)
+    @dropped_plugins[id] = true
+  end
+
+  # Removes a marketplace and every plugin declared from it.
+  def drop_marketplace(name)
+    name = name.to_s
+    @marketplaces.delete(name)
+    @scoped_marketplaces.delete(name)
+    @plugins.delete_if { |id, _| id.end_with?("@#{name}") }
+    @dropped_marketplaces[name] = true
   end
 
   private
+
+  def setting(op)
+    @settings.delete(op[1])
+    @settings[op[1]] = op
+  end
+
+  def declare_marketplace(name, source, auto_update)
+    current = @marketplaces[name]
+    if source.empty?
+      current['autoUpdate'] = auto_update if current && !auto_update.nil?
+      return
+    end
+
+    entry = marketplace_entry(name, source, auto_update)
+    entry['autoUpdate'] = current['autoUpdate'] if auto_update.nil? && current&.key?('autoUpdate')
+    @marketplaces[name] = entry
+  end
 
   def marketplace_entry(name, source, auto_update)
     unknown = source.keys - MARKETPLACE_SOURCES
@@ -194,6 +282,8 @@ class ClaudeCodeSettingsFile
         changes << [op, key_path, before, MISSING]
       when :only_keys
         changes.concat(only_keys(data, key_path, before, value))
+      when :prune_suffix
+        changes.concat(prune_suffix(data, key_path, before, *value))
       else
         raise ArgumentError, "unhandled op: #{op.inspect}"
       end
@@ -236,6 +326,15 @@ class ClaudeCodeSettingsFile
     parent = dig(data, key_path[0..-2])
     delete(data, key_path[0..-2]) if key_path.length > 1 && parent.is_a?(Hash) && parent.empty?
     changes
+  end
+
+  # Removes keys under key_path ending in suffix that aren't in keep.
+  def prune_suffix(data, key_path, node, suffix, keep)
+    return [] unless node.is_a?(Hash)
+
+    node.keys.select { |k| k.end_with?(suffix) && !keep.include?(k) }.map do |key|
+      [:unset, key_path + [key], node.delete(key), MISSING]
+    end
   end
 
   # The first parent on key_path that exists but isn't an object, which setting
@@ -282,8 +381,8 @@ class ClaudeCodePlanner
     File.expand_path(ENV.fetch('CLAUDE_CONFIG_DIR', '~/.claude'))
   end
 
-  def initialize(&block)
-    @ops = ClaudeCodeDSL.read(&block)
+  def initialize(blocks)
+    @ops = ClaudeCodeDSL.read(blocks)
     check_conflicts!
   end
 
@@ -299,8 +398,8 @@ class ClaudeCodePlanner
   # Two entries conflict when they target the same key with different intent,
   # or when one key is nested inside another (e.g. 'worktree' and 'worktree.baseRef').
   def check_conflicts!
-    # only_keys sits above the option sets it belongs to, so it is exempt.
-    ops = @ops.uniq.reject { |op, _| op == :only_keys }
+    # only_keys / prune_suffix sit above the sets they belong to, so they are exempt.
+    ops = @ops.uniq.reject { |op, _| %i[only_keys prune_suffix].include?(op) }
     ops.combination(2).each do |a, b|
       shorter, longer = [a[1], b[1]].sort_by(&:length)
       next unless longer[0, shorter.length] == shorter
@@ -346,8 +445,11 @@ module ClaudeCodeModule
     end
   end
 
-  def evaluate(&block)
-    path, ops, changes = ClaudeCodePlanner.new(&block).plan
+  # Called once per plan with every claude_code call in it (base + overlays),
+  # as [args, kwargs, block] triples, so the blocks merge into one settings plan.
+  def evaluate_all(calls)
+    blocks = calls.map { |_args, _kwargs, block| block }.compact
+    path, ops, changes = ClaudeCodePlanner.new(blocks).plan
     with_plan do |plan|
       plan << action(:write_settings, path, ops, changes) unless changes.empty?
     end
