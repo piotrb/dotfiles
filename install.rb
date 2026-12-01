@@ -199,6 +199,10 @@ plan 'Claude Code' do
     end
 
     plugin 'mattpocock-skills@claude-plugins-official'
+
+    marketplace 'i-have-adhd', github: 'ayghri/i-have-adhd' do
+      plugin 'i-have-adhd'
+    end
   end
 end
 

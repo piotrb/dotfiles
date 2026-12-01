@@ -35,6 +35,8 @@ require_relative './_common'
 #   drop_marketplace 'other'       # ...or a whole marketplace and its plugins
 #   set 'theme', 'light'           # later set/unset of the same key wins
 #
+# A source-less marketplace that is well known (claude-plugins-official) is
+# declared with its known source; any other source-less one only scopes plugins.
 # Marketplaces with a source are owned exactly: any other entry already in
 # extraKnownMarketplaces is planned for removal (unless none are declared).
 # Likewise, inside a marketplace block, enabledPlugins / pluginConfigs entries
@@ -44,6 +46,12 @@ require_relative './_common'
 # on the internal SettingsFile engine, which plans one write per file.
 class ClaudeCodeDSL < BasicObject
   MARKETPLACE_SOURCES = %i[directory git github].freeze
+
+  # Marketplaces that need no source in the DSL: declaring one without a source
+  # adds its extraKnownMarketplaces entry from here.
+  KNOWN_MARKETPLACES = {
+    'claude-plugins-official' => { github: 'anthropics/claude-plugins-official' }
+  }.freeze
 
   def self.read(blocks)
     interface = new
@@ -112,7 +120,8 @@ class ClaudeCodeDSL < BasicObject
 
   # Declares a marketplace (extraKnownMarketplaces.<name>, set exactly) when a
   # source is given, and scopes `plugin` calls in the block to it. With no
-  # source (e.g. the built-in official marketplace) it only scopes plugins.
+  # source it only scopes plugins, except for the well-known marketplaces in
+  # KNOWN_MARKETPLACES (e.g. claude-plugins-official), which are still declared.
   # Calling it again with the same name reopens it: a new source replaces the
   # old one, and an omitted auto_update keeps the earlier value.
   def marketplace(name, auto_update: nil, **source, &block)
@@ -169,8 +178,11 @@ class ClaudeCodeDSL < BasicObject
   def declare_marketplace(name, source, auto_update)
     current = @marketplaces[name]
     if source.empty?
-      current['autoUpdate'] = auto_update if current && !auto_update.nil?
-      return
+      return current['autoUpdate'] = auto_update if current && !auto_update.nil?
+      return if current
+
+      source = KNOWN_MARKETPLACES.fetch(name, {})
+      return if source.empty?
     end
 
     entry = marketplace_entry(name, source, auto_update)
