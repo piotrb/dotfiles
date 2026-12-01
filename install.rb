@@ -182,7 +182,7 @@ plan 'Claude Code' do
       end
     end
 
-    marketplace 'iso-24495', git: 'https://github.com/GaZmagik/iso-24495.git' do
+    marketplace 'iso-24495', github: 'GaZmagik/iso-24495' do
       plugin 'iso-24495-plain-language'
     end
 
