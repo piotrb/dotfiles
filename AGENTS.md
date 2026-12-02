@@ -18,7 +18,7 @@ Modules live in `.install/modules/*.rb`, one per DSL command. The main ones:
 | `apt 'Aptfile'` / `brew 'Brewfile'` | System packages (their own small DSL files) |
 | `link dst, from:` / `dir` / `clean` | Symlinks into `$HOME`, directories, dead-link cleanup |
 | `git_config hash` | Global git config |
-| `claude_code do … end` | `~/.claude/settings.json`: `env`, `set`/`unset` (dotted keys), `marketplace`/`plugin`/`option` |
+| `claude_code do … end` | `~/.claude/settings.json`: `env`, `set`/`unset` (dotted keys), `permissions` (`allow`/`ask` rules, only ever added), `marketplace`/`plugin`/`option` |
 | `binstubs './bin'` | Generated `bin/` launchers for `src/ruby` and `src/node` commands |
 | `shell_init 'shell-init.rb'` | Renders `~/.tsi` (see the shell init doc below) |
 

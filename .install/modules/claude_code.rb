@@ -13,6 +13,11 @@ require_relative './_common'
 #     set 'worktree.baseRef', 'head' # ensure a dotted key equals a value (any JSON)
 #     unset 'someOldSetting'       # ensure a dotted key is absent
 #
+#     permissions do
+#       allow 'SendMessage'          # ensure permissions.allow includes this rule
+#       ask 'Bash(git push *)'       # ensure permissions.ask includes this rule
+#     end
+#
 #     marketplace 'mine', directory: '~/plugins', auto_update: true do  # or git: / github:
 #       plugin 'foo'                 # enabledPlugins["foo@mine"] = true, no options
 #       plugin 'bar' do
@@ -38,7 +43,9 @@ require_relative './_common'
 # A source-less marketplace that is well known (claude-plugins-official) is
 # declared with its known source; any other source-less one only scopes plugins.
 # `env` is owned exactly too: once any env var is declared, every other key
-# already in settings.json env is planned for removal.
+# already in settings.json env is planned for removal. `permissions` rules are
+# the opposite: they accumulate across layers and are only ever added, so rules
+# already in the file (e.g. ones allowed by hand) are kept.
 # Marketplaces with a source are owned exactly: any other entry already in
 # extraKnownMarketplaces is planned for removal (unless none are declared).
 # Likewise, inside a marketplace block, enabledPlugins / pluginConfigs entries
@@ -66,6 +73,7 @@ class ClaudeCodeDSL < BasicObject
     @marketplaces = {}         # name => extraKnownMarketplaces entry
     @scoped_marketplaces = {}  # names that had a block: their plugins are owned exactly
     @plugins = {}              # plugin id => options
+    @permissions = {}          # 'allow' / 'ask' => rules
     @dropped_plugins = {}
     @dropped_marketplaces = {}
     @marketplace = nil
@@ -84,6 +92,7 @@ class ClaudeCodeDSL < BasicObject
     entries = @settings.values
     env_names = @settings.values.filter_map { |op, path, _| path[1] if op == :set && path.length == 2 && path[0] == 'env' }
     entries << [:only_keys, ['env'], env_names] unless env_names.empty?
+    @permissions.each { |list, rules| entries << [:include_all, ['permissions', list], rules] }
     @marketplaces.each { |name, entry| entries << [:set, ['extraKnownMarketplaces', name], entry] }
     @plugins.each do |id, options|
       entries << [:set, ['enabledPlugins', id], true]
@@ -120,6 +129,14 @@ class ClaudeCodeDSL < BasicObject
 
   def unset(key)
     setting [:unset, key_path(key)]
+  end
+
+  # Ensures the rules are in permissions.allow / permissions.ask. Rules from
+  # every layer accumulate, and rules already in the file are kept.
+  def permissions(&block)
+    ::ClaudeCodePermissionsDSL.read(&block).each do |list, rules|
+      @permissions[list] = (@permissions.fetch(list, []) + rules).uniq
+    end
   end
 
   # Declares a marketplace (extraKnownMarketplaces.<name>, set exactly) when a
@@ -254,6 +271,31 @@ class ClaudeCodePluginDSL < BasicObject
   end
 end
 
+# The `permissions do ... end` block: collects allow and ask rules.
+class ClaudeCodePermissionsDSL < BasicObject
+  def self.read(&block)
+    interface = new
+    interface.instance_eval(&block) if block
+    interface.__rules
+  end
+
+  def initialize
+    @rules = { 'allow' => [], 'ask' => [] }
+  end
+
+  def allow(rule)
+    @rules['allow'] << rule.to_s
+  end
+
+  def ask(rule)
+    @rules['ask'] << rule.to_s
+  end
+
+  def __rules
+    @rules.reject { |_list, rules| rules.empty? }
+  end
+end
+
 # Internal engine: applies set/unset operations to a JSON file and reports
 # which ones would change it. Keys not touched by an operation are preserved.
 class ClaudeCodeSettingsFile
@@ -300,6 +342,8 @@ class ClaudeCodeSettingsFile
         changes.concat(only_keys(data, key_path, before, value))
       when :prune_suffix
         changes.concat(prune_suffix(data, key_path, before, *value))
+      when :include_all
+        changes.concat(include_all(data, key_path, before, value))
       else
         raise ArgumentError, "unhandled op: #{op.inspect}"
       end
@@ -351,6 +395,24 @@ class ClaudeCodeSettingsFile
     node.keys.select { |k| k.end_with?(suffix) && !keep.include?(k) }.map do |key|
       [:unset, key_path + [key], node.delete(key), MISSING]
     end
+  end
+
+  # Appends the values that aren't in the array at key_path yet. Entries already
+  # there are kept, so rules added by hand survive.
+  def include_all(data, key_path, node, values)
+    unless node.equal?(MISSING) || node.is_a?(Array)
+      raise ArgumentError, "#{key_path.join('.')}: expected an array, found #{node.class}"
+    end
+
+    current = node.equal?(MISSING) ? [] : node
+    missing = values - current
+    return [] if missing.empty?
+
+    replaced = non_object_parent(data, key_path)
+    store(data, key_path, current + missing)
+    changes = [[:set, key_path, node, current + missing]]
+    changes.unshift([:replace_parent, *replaced]) if replaced
+    changes
   end
 
   # The first parent on key_path that exists but isn't an object, which setting

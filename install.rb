@@ -148,8 +148,20 @@ plan 'Claude Code' do
     env 'ENABLE_LSP_TOOL', '1'
     env 'CLAUDE_CODE_ENABLE_TODO_TOOLS', '1'
     env 'CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR', '1'
+    env 'CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS', '1'
 
     set 'permissions.defaultMode', 'auto'
+    permissions do
+      allow 'SendMessage'
+
+      ask 'Bash(git push *)'
+      ask 'Bash(git stash *)'
+      ask 'Bash(git restore *)'
+      ask 'Bash(git checkout *)'
+      ask 'Bash(git reset *)'
+      ask 'Bash(brew install *)'
+      ask 'Bash(brew uninstall *)'
+    end
 
     set 'worktree.baseRef', 'head'
     set 'worktree.bgIsolation', 'none'
@@ -157,6 +169,10 @@ plan 'Claude Code' do
     set 'enableWorkflows', false
     set 'workflowKeywordTriggerEnabled', false
     set 'feedbackDrafts', 'off'
+
+    set 'model', 'sonnet'
+    set 'effortLevel', 'medium'
+    set 'awaySummaryEnabled', false
 
     set 'tui', 'fullscreen'
     set 'autoMemoryEnabled', false
@@ -171,6 +187,7 @@ plan 'Claude Code' do
       plugin 'be-like-piotr'
       plugin 'git-helpers'
       plugin 'knowledge-management'
+      plugin 'non-negotiables'
       plugin 'missionkit'
       plugin 'session-report'
       plugin 'spawn-peer-agent'
