@@ -37,6 +37,8 @@ require_relative './_common'
 #
 # A source-less marketplace that is well known (claude-plugins-official) is
 # declared with its known source; any other source-less one only scopes plugins.
+# `env` is owned exactly too: once any env var is declared, every other key
+# already in settings.json env is planned for removal.
 # Marketplaces with a source are owned exactly: any other entry already in
 # extraKnownMarketplaces is planned for removal (unless none are declared).
 # Likewise, inside a marketplace block, enabledPlugins / pluginConfigs entries
@@ -80,6 +82,8 @@ class ClaudeCodeDSL < BasicObject
   # Turns the merged state into ops for the settings engine.
   def __finish
     entries = @settings.values
+    env_names = @settings.values.filter_map { |op, path, _| path[1] if op == :set && path.length == 2 && path[0] == 'env' }
+    entries << [:only_keys, ['env'], env_names] unless env_names.empty?
     @marketplaces.each { |name, entry| entries << [:set, ['extraKnownMarketplaces', name], entry] }
     @plugins.each do |id, options|
       entries << [:set, ['enabledPlugins', id], true]
