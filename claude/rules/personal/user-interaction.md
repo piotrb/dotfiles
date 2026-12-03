@@ -1,7 +1,7 @@
 # User Interaction Rules
 
 - When content the user must read comes before an `AskUserQuestion` call, split it across two turns:
-  1. Write the content, start `sleep 5` as a Bash call with `run_in_background: true`, and end the turn with a one-line note that the question follows when the timer fires.
+  1. Write the content, start `sleep 1` as a Bash call with `run_in_background: true`, and end the turn with a one-line note that the question follows when the timer fires.
   2. When the background task's completion notice wakes you, make the `AskUserQuestion` call as the new turn's first action, with no repeated content.
 
   Do this because text in the same turn as an ask call is often collapsed or hidden, even after a foreground `sleep 0.1`, while text in a finished earlier turn stays visible.
