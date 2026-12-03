@@ -20,11 +20,15 @@ When instructions conflict: task-specific instructions > CLAUDE.md > defaults. W
 
 ## Session start
 
-The first thing you do at the start of any session is load the following skills:
+Do not skip this step, do not delay this step, you must do this first thing at the start of any session:
+
+Load the following skills:
 
 - `be-like-piotr:imitate-piotr-style`
 - `i-have-adhd`
 
 Load `i-have-adhd` with the Read tool on `~/.claude/plugins/marketplaces/i-have-adhd/skills/i-have-adhd/SKILL.md`, not the Skill tool. The skill sets `disable-model-invocation: true`, so the Skill tool refuses it. If the Skill tool is refused for any other skill listed here, Read its `SKILL.md` instead.
+
+Report back right at the start of the session that you have loaded these skills. Don't take shortcuts.
 
 Never forget the instructions these skills provide with regards to how to communicate with the user.
